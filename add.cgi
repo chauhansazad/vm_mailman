@@ -16,7 +16,8 @@ if ($in{'list'} ne 'mailman') {
 	$in{'dom'} =~ /^[a-z0-9\.\-]+$/i || &error($text{'add_edom'});
 	}
 my @lists = &list_lists();
-my ($clash) = grep { $_->{'list'} eq $in{'list'} } @lists;
+my ($clash) = grep { $_->{'list'} eq $in{'list'} &&
+		     (!$_->{'mm3'} || $_->{'dom'} eq $in{'dom'}) } @lists;
 $clash && &error($text{'add_eclash'});
 $in{'email_def'} || $in{'email'} =~ /^\S+\@\S+$/ || &error($text{'add_eemail'});
 $in{'pass_def'} || $in{'pass'} =~ /\S/ || &error($text{'add_epass'});

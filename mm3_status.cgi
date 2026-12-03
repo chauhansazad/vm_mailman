@@ -68,6 +68,12 @@ print &ui_table_row("<tt>recipient_delimiter</tt>",
 		&$bad($pf->{'recipient_delimiter'} || $text{'mm3status_unset'}));
 print &ui_table_row($text{'mm3status_lmtpmap'}, &$yesno($pf->{'lmtp_map_file'}));
 print &ui_table_end();
+if (grep { !$pf->{$_} } ("transport_maps", "local_recipient_maps",
+			  "relay_domains")) {
+	print &ui_form_start("mm3_postfix.cgi", "post");
+	print $text{'mm3status_pfixdesc'},"<p>\n";
+	print &ui_form_end([ [ undef, $text{'mm3status_pfix'} ] ]);
+	}
 
 # Web interface
 print &ui_table_start($text{'mm3status_web'}, "width=100%", 2);

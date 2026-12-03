@@ -94,6 +94,9 @@ return $get_mailman_version_cache;
 # Returns a list of mailing lists and domains and descriptions
 sub list_lists
 {
+if (&get_mailman_version() >= 3) {
+	return &list_lists_mm3();
+	}
 my @rv;
 my %lists;
 &read_file($lists_file, \%lists);
@@ -119,15 +122,55 @@ closedir(DIR);
 return @rv;
 }
 
+# list_lists_mm3()
+# Returns the same structures as list_lists, for all lists known to the
+# Mailman 3 REST API. The domain of each list is its Mailman mail_host.
+our $list_lists_error;
+sub list_lists_mm3
+{
+my ($mls, $err) = &mm3_list_lists();
+$list_lists_error = $err;
+return ( ) if ($err);
+my @rv;
+foreach my $ml (@$mls) {
+	push(@rv, { 'list' => $ml->{'list_name'},
+		    'dom' => $ml->{'mail_host'},
+		    'full' => $ml->{'fqdn_listname'},
+		    'id' => $ml->{'list_id'},
+		    'desc' => $ml->{'description'} || $ml->{'display_name'},
+		    'members' => $ml->{'member_count'},
+		    'mm3' => 1 });
+	}
+return sort { $a->{'dom'} cmp $b->{'dom'} ||
+	      $a->{'list'} cmp $b->{'list'} } @rv;
+}
+
+# list_key(&list)
+# Returns the string that identifies a list in CGI parameters. For Mailman 3
+# this is the full list address, as the same name can exist in two domains.
+sub list_key
+{
+my ($l) = @_;
+return $l->{'mm3'} && $l->{'full'} ? $l->{'full'} : $l->{'list'};
+}
+
+# find_list(key, &list, ...)
+# Returns the list whose key (see list_key) or plain name matches
+sub find_list
+{
+my ($key, @lists) = @_;
+return undef if (!defined($key) || $key eq "");
+my ($l) = grep { &list_key($_) eq $key } @lists;
+($l) = grep { $_->{'list'} eq $key } @lists if (!$l);
+return $l;
+}
+
 # list_real_lists()
 # Returns a list of the names of actual lists that exist in the Mailman config
 sub list_real_lists
 {
 if (&get_mailman_version() >= 3) {
-	my $out = &backquote_command(
-		"$mailman_cmd lists 2>/dev/null </dev/null");
-	return ( ) if ($?);
-	return split(/\r?\n/, $out);
+	return map { $_->{'full'} } &list_lists_mm3();
 	}
 else {
 	my $out = &backquote_command(
@@ -194,6 +237,17 @@ my ($list, $dom, $desc, $lang, $email, $pass) = @_;
 my $full_list = $list;
 if ($config{'append_prefix'}) {
 	$full_list .= "_".$dom;
+	}
+
+if (&get_mailman_version() >= 3) {
+	# Create via the REST API, then make sure Postfix delivers to Mailman
+	$dom || return $text{'add_emm3dom'};
+	my $err = &mm3_create_list($full_list, $dom, $desc, $lang, $email);
+	return &html_escape($err) if ($err);
+	my ($changed, $perr) = &mm3_setup_postfix();
+	return &html_escape($perr) if ($perr);
+	&system_logged("$mailman_cmd aliases >/dev/null 2>&1 </dev/null");
+	return undef;
 	}
 
 # Make sure our hostname is set properly
@@ -324,17 +378,11 @@ $short_list =~ s/\_\Q$dom\E$//;
 
 # Run the remove command
 if (&get_mailman_version() >= 3) {
-	my $cmd = "$mailman_cmd remove";
-	if ($dom) {
-		$cmd .= " ".$list."\@".$dom;
-		}
-	else {
-		$cmd .= " ".$list;
-		}
-	my $out = &backquote_logged("$cmd 2>&1 </dev/null");
-	if ($?) {
-		return "<pre>$out</pre>";
-		}
+	$dom || return $text{'add_emm3dom'};
+	my $err = &mm3_delete_list($list, $dom);
+	return &html_escape($err) if ($err);
+	&system_logged("$mailman_cmd aliases >/dev/null 2>&1 </dev/null");
+	return undef;
 	}
 else {
 	my $out = &backquote_logged("$rmlist_cmd -a $list 2>&1 </dev/null");
@@ -351,11 +399,7 @@ delete($lists{$list});
 &write_file($lists_file, \%lists);
 &unlock_file($lists_file);
 
-if (&postfix::get_postfix_version() >= 3) {
-	# Regen Mailman-managed aliases
-	&system_logged("$mailman_cmd aliases >/dev/null 2>&1 </dev/null");
-	}
-elsif ($config{'mode'} == 1) {
+if ($config{'mode'} == 1) {
 	# Remove aliases
 	my $d = &virtual_server::get_domain_by("dom", $dom);
 	&virtual_server::obtain_lock_mail($d)

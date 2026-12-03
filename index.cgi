@@ -22,6 +22,11 @@ if ($err) {
 
 # Build contents for lists table
 my @alllists = &list_lists();
+our $list_lists_error;
+if ($list_lists_error) {
+	print "<b>",&text('index_emm3rest',
+			  &html_escape($list_lists_error)),"</b><p>\n";
+	}
 my @lists = grep { &can_edit_list($_) } @alllists;
 if ($in{'show'}) {
 	# Only show specified lists
@@ -33,17 +38,19 @@ foreach my $l (@lists) {
 	# Add the row
 	my ($infourl, $adminurl) = &get_mailman_web_urls($l);
 	push(@table, [
-	    $infourl ? &ui_link($infourl, $l->{'list'}, "", "target=_blank")
-		     : $l->{'list'},
-	    $l->{'dom'} || "<i>$text{'index_nodom'}</i>",
-	    $l->{'desc'},
-	    &ui_submit($text{'delete'}, $l->{'list'},
+	    $infourl ? &ui_link($infourl, &html_escape($l->{'list'}), "",
+				"target=_blank")
+		     : &html_escape($l->{'list'}),
+	    $l->{'dom'} ? &html_escape($l->{'dom'})
+			: "<i>$text{'index_nodom'}</i>",
+	    &html_escape($l->{'desc'}),
+	    &ui_submit($text{'delete'}, &list_key($l),
 		       $l->{'list'} eq 'mailman')." ".
-	    &ui_submit($text{'index_mems'}, "mems_".$l->{'list'})." ".
+	    &ui_submit($text{'index_mems'}, "mems_".&list_key($l))." ".
 	    ($adminurl ?
-	      &ui_submit($text{'index_man'}, "man_".$l->{'list'})." " : "").
+	      &ui_submit($text{'index_man'}, "man_".&list_key($l))." " : "").
 	    ($canreset ?
-	      &ui_submit($text{'index_reset'}, "reset_".$l->{'list'}) : "")
+	      &ui_submit($text{'index_reset'}, "reset_".&list_key($l)) : "")
 	    ]);
 	}
 

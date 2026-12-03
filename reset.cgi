@@ -8,7 +8,7 @@ our $changepw_cmd;
 require './virtualmin-mailman-lib.pl';
 &ReadParse();
 my @lists = &list_lists();
-my ($list) = grep { $_->{'list'} eq $in{'list'} } @lists;
+my $list = &find_list($in{'list'}, @lists);
 &can_edit_list($list) || &error($text{'mems_ecannot'});
 
 &ui_print_header(&text('mems_sub', $in{'list'}), $text{'reset_title'}, "");

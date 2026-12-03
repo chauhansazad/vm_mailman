@@ -31,14 +31,14 @@ foreach my $l (@lists) {
 			my @acts;
 			push(@acts,
 			   &ui_link("delete_member.cgi?list=".
-				    &urlize($l->{'list'})."&".
+				    &urlize(&list_key($l))."&".
 				    "show=".&urlize($in{'show'})."&".
-				    &urlize($m->{'email'})."=1'>",
+				    &urlize($m->{'email'})."=1",
 				    $text{'search_delete'}));
 			push(@acts, &ui_link($adminurl, $text{'search_man'}));
-			push(@table, [ $m->{'email'},
-				       $l->{'list'},
-				       $l->{'dom'},
+			push(@table, [ &html_escape($m->{'email'}),
+				       &html_escape($l->{'list'}),
+				       &html_escape($l->{'dom'}),
 				       &ui_links_row(\@acts) ]);
 			}
 		}

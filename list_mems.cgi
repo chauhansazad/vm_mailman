@@ -7,7 +7,7 @@ our (%text, %in);
 require './virtualmin-mailman-lib.pl';
 &ReadParse();
 my @lists = &list_lists();
-my ($list) = grep { $_->{'list'} eq $in{'list'} } @lists;
+my $list = &find_list($in{'list'}, @lists);
 &can_edit_list($list) || &error($text{'mems_ecannot'});
 
 my $desc = &text('mems_sub', $in{'list'});

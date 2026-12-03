@@ -6,6 +6,7 @@
 
 use strict;
 use warnings;
+no warnings "once";
 use IO::Socket::IP;
 our (%config, %text);
 
@@ -354,6 +355,281 @@ $rv{'web_cmd'} = &get_mailman_web_cmd() if (defined(&get_mailman_web_cmd));
 $rv{'web_sock'} = $config{'mailman_web_sock'};
 $rv{'web_sock_exists'} = $rv{'web_sock'} && -S $rv{'web_sock'} ? 1 : 0;
 return \%rv;
+}
+
+# mm3_valid_list_name(name)
+# Returns 1 if a list local part is safe to use
+sub mm3_valid_list_name
+{
+my ($n) = @_;
+return defined($n) && $n =~ /^[a-z0-9][a-z0-9\.\-\_]{0,63}$/ &&
+       $n !~ /\.\./ && $n !~ /\.$/ ? 1 : 0;
+}
+
+# mm3_valid_domain(domain)
+# Returns 1 if a mail domain name is safe to use
+sub mm3_valid_domain
+{
+my ($d) = @_;
+return defined($d) && length($d) <= 253 &&
+       $d =~ /^[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)+$/i
+	? 1 : 0;
+}
+
+# mm3_list_id(name, domain)
+# Returns the REST list ID for a list, like news.example.com
+sub mm3_list_id
+{
+my ($name, $dom) = @_;
+return lc($name).".".lc($dom);
+}
+
+# mm3_ensure_domain(domain)
+# Creates a Mailman mail domain if it does not exist yet. Returns an error
+# message or undef.
+sub mm3_ensure_domain
+{
+my ($dom) = @_;
+&mm3_valid_domain($dom) || return "Invalid domain name";
+my ($d, $err, $st) = &mm3_rest("GET", "/domains/".&mm3_url_escape(lc($dom)));
+return undef if (!$err);
+return $err if ($st != 404);
+($d, $err) = &mm3_rest("POST", "/domains", { 'mail_host' => lc($dom) });
+return $err;
+}
+
+# mm3_create_list(name, domain, [description], [language], [owner-email])
+# Creates a list through the REST API, creating its Mailman domain if needed,
+# then sets the description, language and owner. If a later step fails the
+# new list is removed again. Returns an error message or undef.
+sub mm3_create_list
+{
+my ($name, $dom, $desc, $lang, $owner) = @_;
+$name = lc($name);
+&mm3_valid_list_name($name) || return "Invalid list name";
+&mm3_valid_domain($dom) || return "Invalid domain name";
+if (defined($lang) && $lang ne "") {
+	$lang =~ /^[a-z]{2,3}(_[A-Za-z]{2,4})?$/ || return "Invalid language";
+	}
+if (defined($owner) && $owner ne "") {
+	$owner =~ /^[^\s\@<>"',;]+\@[a-z0-9\.\-]+$/i ||
+		return "Invalid owner email address";
+	}
+my $err = &mm3_ensure_domain($dom);
+return $err if ($err);
+my $fqdn = $name."\@".lc($dom);
+(undef, $err) = &mm3_rest("POST", "/lists", { 'fqdn_listname' => $fqdn });
+return $err if ($err);
+my $id = &mm3_list_id($name, $dom);
+
+# Settings and owner. Any failure removes the half-created list.
+my %conf;
+$conf{'description'} = $desc if (defined($desc) && $desc ne "");
+$conf{'preferred_language'} = $lang if (defined($lang) && $lang ne "");
+if (%conf) {
+	(undef, $err) = &mm3_rest("PATCH", "/lists/".&mm3_url_escape($id).
+					   "/config", \%conf);
+	}
+if (!$err && defined($owner) && $owner ne "") {
+	(undef, $err) = &mm3_rest("POST", "/members",
+				  { 'list_id' => $id,
+				    'subscriber' => $owner,
+				    'role' => 'owner' });
+	}
+if ($err) {
+	&mm3_rest("DELETE", "/lists/".&mm3_url_escape($id));
+	return $err;
+	}
+return undef;
+}
+
+# mm3_delete_list(name, domain)
+# Deletes a list through the REST API. Returns an error message or undef.
+sub mm3_delete_list
+{
+my ($name, $dom) = @_;
+&mm3_valid_list_name(lc($name)) || return "Invalid list name";
+&mm3_valid_domain($dom) || return "Invalid domain name";
+my (undef, $err) = &mm3_rest("DELETE", "/lists/".
+			     &mm3_url_escape(&mm3_list_id($name, $dom)));
+return $err;
+}
+
+# mm3_postfix_merge_value(current-value, expanded-value, map)
+# Given a Postfix parameter's value as written (or its default), and its value
+# with $variables expanded, returns the new value with map appended, or undef
+# if the map is already present. Never removes or reorders existing entries.
+sub mm3_postfix_merge_value
+{
+my ($cur, $real, $map) = @_;
+$cur = "" if (!defined($cur));
+$real = $cur if (!defined($real));
+foreach my $v ($cur, $real) {
+	return undef if (&indexof($map, split(/[\s,]+/, $v)) >= 0);
+	}
+$cur =~ s/^\s+//;
+$cur =~ s/[\s,]+$//;
+return $cur eq "" ? $map : "$cur, $map";
+}
+
+# mm3_postfix_maps()
+# Returns a list of [ parameter, map ] pairs that Mailman 3 needs in main.cf
+sub mm3_postfix_maps
+{
+my $var = $config{'mailman_var'} || $config{'mailman_dir'} ||
+	  "/var/lib/mailman3";
+return ( [ "transport_maps", "hash:$var/data/postfix_lmtp" ],
+	 [ "local_recipient_maps", "hash:$var/data/postfix_lmtp" ],
+	 [ "relay_domains", "hash:$var/data/postfix_domains" ] );
+}
+
+# mm3_setup_postfix()
+# Makes sure Postfix main.cf includes Mailman's maps, appending to existing
+# values only. main.cf is backed up first, `postfix check` is run after the
+# change, and the backup is restored if anything fails. Postfix is reloaded
+# only after a successful check. Returns (number-of-changes, error).
+sub mm3_setup_postfix
+{
+&foreign_check("postfix") || return (0, "The Postfix module is not installed");
+&foreign_require("postfix");
+my $maincf = $postfix::config{'postfix_config_file'};
+-r $maincf || return (0, "Postfix config file $maincf was not found");
+
+# Work out what needs to change
+&postfix::lock_postfix_files();
+my @changes;
+foreach my $pm (&mm3_postfix_maps()) {
+	my ($param, $map) = @$pm;
+	my $cur = &postfix::get_current_value($param, 1);
+	if (!defined($cur) || $cur eq "") {
+		# Not in main.cf, so start from Postfix's built-in default
+		$cur = &postfix::get_default_value($param);
+		}
+	my $real = &postfix::get_real_value($param);
+	my $new = &mm3_postfix_merge_value($cur, $real, $map);
+	push(@changes, [ $param, $new ]) if (defined($new));
+	}
+if (!@changes) {
+	&postfix::unlock_postfix_files();
+	return (0, undef);
+	}
+
+# Back up main.cf
+my $bdir = &mm3_backup_dir()."/postfix";
+my $derr = &mm3_make_private_dir($bdir);
+if ($derr) {
+	&postfix::unlock_postfix_files();
+	return (0, $derr);
+	}
+my @tm = localtime(time());
+my $backup = sprintf("%s/main.cf.%04d%02d%02d-%02d%02d%02d.%d", $bdir,
+		     $tm[5]+1900, $tm[4]+1, $tm[3], $tm[2], $tm[1], $tm[0], $$);
+my $cerr = &mm3_copy_file($maincf, $backup, 0600);
+if ($cerr) {
+	&postfix::unlock_postfix_files();
+	return (0, "Failed to back up $maincf : $cerr");
+	}
+
+# Apply, check and roll back on failure
+my $err;
+{
+	local $main::error_must_die = 1;
+	eval {
+		foreach my $c (@changes) {
+			&postfix::set_current_value($c->[0], $c->[1], 1);
+			}
+		};
+	}
+if ($@) {
+	$err = "Failed to update $maincf : ".&mm3_clean_die($@);
+	}
+else {
+	my $cerr = &postfix::check_postfix();
+	$err = "postfix check failed after the change : $cerr" if ($cerr);
+	}
+if ($err) {
+	my $rerr = &mm3_copy_file($backup, $maincf);
+	&unflush_file_lines($maincf);
+	if ($rerr) {
+		&postfix::unlock_postfix_files();
+		return (0, "$err. Restoring $maincf from $backup also ".
+			   "failed : $rerr");
+		}
+	&postfix::unlock_postfix_files();
+	return (0, "$err. The original $maincf was restored from $backup");
+	}
+&postfix::unlock_postfix_files();
+&webmin_log("postfix", undef, undef,
+	    { 'changes' => join(" ", map { $_->[0] } @changes),
+	      'backup' => $backup });
+my $rerr = &postfix::reload_postfix();
+return (scalar(@changes), $rerr ? "Postfix was updated but the reload ".
+				   "failed : $rerr" : undef);
+}
+
+# mm3_backup_dir()
+# Returns the directory for this module's own backups of changed files
+sub mm3_backup_dir
+{
+our ($module_var_directory, $module_config_directory);
+return ($module_var_directory || $module_config_directory)."/backups";
+}
+
+# mm3_make_private_dir(dir)
+# Creates a directory and any missing parents with mode 0700. Returns an
+# error message or undef.
+sub mm3_make_private_dir
+{
+my ($dir) = @_;
+my $path = "";
+foreach my $p (grep { $_ ne "" } split(/\//, $dir)) {
+	$path .= "/".$p;
+	next if (-d $path);
+	mkdir($path, 0700) || return "Failed to create $path : $!";
+	}
+chmod(0700, $dir);
+return undef;
+}
+
+# mm3_copy_file(source, dest, [mode])
+# Copies a file's contents. An existing destination is overwritten in place,
+# keeping its owner and permissions; a new one gets the given mode. Returns an
+# error message or undef.
+sub mm3_copy_file
+{
+my ($src, $dst, $mode) = @_;
+open(my $in, "<", $src) || return "$src : $!";
+binmode($in);
+my $existed = -e $dst;
+open(my $out, ">", $dst) || do { close($in); return "$dst : $!" };
+binmode($out);
+chmod($mode, $dst) if (!$existed && defined($mode));
+my $buf;
+while(1) {
+	my $got = read($in, $buf, 65536);
+	if (!defined($got)) {
+		close($in); close($out);
+		return "$src : $!";
+		}
+	last if (!$got);
+	if (!print $out $buf) {
+		close($in); close($out);
+		return "$dst : $!";
+		}
+	}
+close($in);
+close($out) || return "$dst : $!";
+return undef;
+}
+
+# mm3_clean_die(message)
+# Strips HTML and trailing newlines from an error caught from &error
+sub mm3_clean_die
+{
+my ($m) = @_;
+$m =~ s/<[^>]+>//g;
+$m =~ s/\s+$//;
+return $m;
 }
 
 1;
