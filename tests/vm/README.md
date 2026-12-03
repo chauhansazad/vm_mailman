@@ -16,7 +16,7 @@ Never run these steps on a production mail server.
 5. Build and install this branch of the plugin:
    ```
    git clone -b phase1-foundation https://github.com/chauhansazad/vm_mailman virtualmin-mailman
-   tar czf virtualmin-mailman.wbm.gz virtualmin-mailman --exclude=.git
+   tar czf virtualmin-mailman.wbm.gz --exclude=.git virtualmin-mailman
    /usr/share/webmin/install-module.pl virtualmin-mailman.wbm.gz
    ```
 6. Take a checksum of config that must not change:
