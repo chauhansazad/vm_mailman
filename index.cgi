@@ -221,4 +221,13 @@ if (&get_mailman_version() < 3) {
 		}
 	}
 
+# Show button for the Mailman 3 status page
+if (&virtual_server::master_admin() && &get_mailman_version() >= 3) {
+	print &ui_hr();
+	print &ui_buttons_start();
+	print &ui_buttons_row("mm3_status.cgi", $text{'index_mm3status'},
+			      $text{'index_mm3statusdesc'});
+	print &ui_buttons_end();
+	}
+
 &ui_print_footer("/", $text{'index'});

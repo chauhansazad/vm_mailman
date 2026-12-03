@@ -67,6 +67,9 @@ our $get_mailman_version_cache;
 
 our @mailman_config_cache;
 
+# Mailman 3 REST API and status functions
+do "$module_root_directory/mailman3-lib.pl";
+
 # get_mailman_version()
 # Returns the mailman version number (as a float)
 sub get_mailman_version
